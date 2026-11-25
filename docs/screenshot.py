@@ -34,6 +34,7 @@ def row(i, title, project, state, ago, **kw):
         "prompt": "", "cwd": "~/code/" + repo, "project": project, "auto_project": repo,
         "star": False, "postponed": False, "color": "", "note": "", "order": i,
         "where": "w1 · tab %d" % (i + 1), "can_fork": True, "parent": "", "active": False,
+        "csid": "demo-csid-%d" % i, "tags": [],
     }
     r.update(kw)
     return r
@@ -41,15 +42,16 @@ def row(i, title, project, state, ago, **kw):
 
 ROWS = [
     row(0, "Review PR #482: retry logic", "", "waiting", 1 * MIN, detail="allow Bash?",
-        repo="api", prompt="review the retry/backoff changes in PR 482"),
+        repo="api", prompt="review the retry/backoff changes in PR 482", tags=["review"]),
     row(1, "Dark mode for the settings page", "web-app", "done", 3 * MIN, color="blue",
         prompt="add dark mode to the settings page using the theme tokens"),
     row(2, "Fix flaky checkout e2e test", "web-app", "working", 6 * MIN, detail="Bash",
         active=True, prompt="the checkout e2e test fails 1 in 10 runs, find out why"),
     row(3, "Fix flaky checkout e2e test: mock the clock", "web-app", "working", 2 * MIN,
-        detail="Edit", parent="demo-2", note="fork: try fake timers instead"),
+        detail="Edit", parent="demo-2", note="fork: try fake timers instead", tags=["research"]),
     row(4, "Add rate limiting to /login", "api", "working", 12 * MIN, detail="Edit",
-        star=True, note="ship before Friday", prompt="add per-IP rate limiting to /login"),
+        star=True, note="ship before Friday", prompt="add per-IP rate limiting to /login",
+        tags=["development"]),
     row(5, "Investigate 502s on /orders", "api", "error", 4 * MIN,
         detail="API error: overloaded"),
     row(6, "Migrate payments to Stripe v2", "api", "idle", 1 * HOUR, color="purple"),
@@ -61,11 +63,12 @@ ROWS = [
 ]
 CLOSED = [
     {"csid": "c1", "title": "Release notes for v3.2", "project": "web-app",
-     "cwd": "~/code/web-app", "prompt": "", "closed_at": NOW - 25 * MIN, "color": ""},
+     "cwd": "~/code/web-app", "prompt": "", "closed_at": NOW - 25 * MIN, "color": "", "tags": ["report"]},
     {"csid": "c2", "title": "Benchmark the JSON parser", "project": "api",
      "cwd": "~/code/api", "prompt": "", "closed_at": NOW - 3 * HOUR, "color": ""},
 ]
 STATE = {"now": NOW, "rows": ROWS, "groups": ["web-app", "api", "infra"],
+         "tags": ["development", "research", "report", "review"],
          "ui": {"view": "project", "sort": "manual", "fold": {}}, "closed": CLOSED}
 
 # Opens the row menu of the forked session once the list has rendered.
@@ -99,7 +102,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.send('{"ok": true}', "application/json")
 
 
-def shoot(url, out, width=520, height=880):
+def shoot(url, out, width=520, height=960):
     with tempfile.TemporaryDirectory() as profile:
         subprocess.run([
             CHROME, "--headless=new", "--disable-gpu", "--hide-scrollbars",

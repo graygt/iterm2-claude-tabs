@@ -155,6 +155,9 @@ def load_marks():
     if "sessions" not in d:  # first version stored sessions at top level
         d = {"sessions": {k: v for k, v in d.items() if isinstance(v, dict)}}
     d.setdefault("groups", [])
+    d.setdefault("tags", [])          # tag list shown in the Tags menu (kept when unused)
+    d.setdefault("session_tags", {})  # Claude session id -> [tag]: follows the session, not the tab
+    d.setdefault("tags_seen", {})     # Claude session id -> when it was last open or listed as closed
     return d
 
 
@@ -259,6 +262,7 @@ async def snapshot():
                     "postponed": bool(m.get("postponed")),
                     "color": m.get("color") or "",
                     "note": m.get("note") or "",
+                    "tags": marks["session_tags"].get(st.get("claude_sid") or "", []),
                     "order": m.get("order"),
                     "where": "w%d · tab %d" % (wi + 1, ti + 1),
                     "can_fork": bool(st.get("claude_sid")),
@@ -311,8 +315,13 @@ async def snapshot():
         st = load_json(os.path.join(STATE_DIR, fn), {}) or {}
         if st.get("claude_sid"):
             live_csids.add(st["claude_sid"])
+    closed = closed_list(live_csids, now)
+    if sync_tags(marks, rows, live_csids | {c["csid"] for c in closed}):
+        save_marks(marks)
+    for c in closed:
+        c["tags"] = marks["session_tags"].get(c["csid"], [])
     return {"now": now, "rows": rows, "groups": marks["groups"], "ui": marks.get("ui"),
-            "closed": closed_list(live_csids, now)}
+            "tags": marks["tags"], "closed": closed}
 
 
 async def apply_tab_color(sid, color):
@@ -409,6 +418,51 @@ def remember_closed(sid, st, m, reason):
     with open(tmp, "w") as f:
         json.dump(rec, f)
     os.replace(tmp, out)
+
+
+def norm_tag(tag, known):
+    """Trimmed, short, and spelled like an existing tag that differs only in case."""
+    tag = " ".join(str(tag or "").split())[:24]
+    for k in known:
+        if k.lower() == tag.lower():
+            return k
+    return tag
+
+
+TAGS_FORGET_SECONDS = 8 * 24 * 3600  # longer than Recently closed keeps sessions
+
+
+def sync_tags(marks, rows, keep_csids):
+    """Hand a fork its parent's tags once it has a Claude id, and forget the tags of
+    sessions not open or listed as closed for a long time (not at once: a reopened
+    session is briefly in neither place). Returns True if marks changed."""
+    changed = False
+    now = time.time()
+    st, seen = marks["session_tags"], marks["tags_seen"]
+    for r in rows:
+        m = marks["sessions"].get(r["id"]) or {}
+        if "inherit_tags" in m and r["csid"]:
+            if r["csid"] not in st and m["inherit_tags"]:
+                st[r["csid"]] = list(m["inherit_tags"])
+                r["tags"] = st[r["csid"]]
+            m.pop("inherit_tags")
+            changed = True
+    for csid in list(st):
+        if csid in keep_csids:
+            if now - seen.get(csid, 0) > 3600:  # refresh hourly, not on every poll
+                seen[csid] = now
+                changed = True
+        elif now - seen.get(csid, now) > TAGS_FORGET_SECONDS:
+            st.pop(csid)
+            seen.pop(csid, None)
+            changed = True
+        elif csid not in seen:
+            seen[csid] = now
+            changed = True
+    for csid in [c for c in seen if c not in st]:
+        seen.pop(csid)
+        changed = True
+    return changed
 
 
 def closed_list(live_csids, now):
@@ -548,6 +602,8 @@ async def fork_session(sid):
     marks = load_marks()
     m = marks["sessions"].get(sid, {})
     nm = {"parent": sid, "parent_csid": csid}  # shown nested under the original until detached
+    if marks.get("session_tags", {}).get(csid):
+        nm["inherit_tags"] = list(marks["session_tags"][csid])  # applied once the fork has its own id
     if m.get("project"):
         nm["project"] = m["project"]
     if m.get("order") is not None:
@@ -597,7 +653,32 @@ async def act(req):
     sessions = marks["sessions"]
     touched = set()
 
-    if op == "set":
+    if op == "tag":
+        # add or remove one tag on the Claude session running in a tab
+        csid = (load_json(os.path.join(STATE_DIR, os.path.basename(req.get("id", "")) + ".json"), {}) or {}).get("claude_sid")
+        tag = norm_tag(req.get("tag"), marks["tags"])
+        if not csid or not tag:
+            return {"ok": False, "error": "no Claude session id yet, or empty tag"}
+        cur = [t for t in marks["session_tags"].get(csid, []) if t != tag]
+        if req.get("on"):
+            cur.append(tag)
+            if tag not in marks["tags"]:
+                marks["tags"].append(tag)
+        if cur:
+            marks["session_tags"][csid] = cur
+        else:
+            marks["session_tags"].pop(csid, None)
+    elif op == "untag-all":
+        # delete a tag from the list and from every session (for typos)
+        tag = norm_tag(req.get("tag"), marks["tags"])
+        marks["tags"] = [t for t in marks["tags"] if t != tag]
+        for csid in list(marks["session_tags"]):
+            rest = [t for t in marks["session_tags"][csid] if t != tag]
+            if rest:
+                marks["session_tags"][csid] = rest
+            else:
+                marks["session_tags"].pop(csid)
+    elif op == "set":
         key, val = req.get("key"), req.get("value")
         for sid in req.get("ids", []):
             m = sessions.setdefault(sid, {})
@@ -817,6 +898,14 @@ input:focus{border-color:var(--act)}
 .waiting .m .st{color:var(--wait)} .done.unread .m .st{color:var(--done)} .error .m .st{color:var(--err)}
 .working .m .st{color:var(--work)}
 .note{font-size:11px;opacity:.85;margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.tags{display:flex;flex-wrap:wrap;gap:4px;margin-top:4px}
+.crow .tags{margin:3px 0 1px}
+.tag{font-size:10.5px;line-height:15px;padding:0 7px;border-radius:8px;border:1px solid var(--line);color:var(--mute);
+ background:var(--bg);cursor:pointer;white-space:nowrap;max-width:100%;overflow:hidden;text-overflow:ellipsis}
+.tag:hover{color:var(--fg);border-color:var(--mute)}
+.mi .td{margin-left:auto;padding:0 4px;opacity:0;border-radius:3px}
+.mi:hover .td{opacity:.75}
+.mi .td:hover{opacity:1;background:rgba(0,0,0,.2)}
 .star{color:var(--star)}
 .fk{color:var(--mute)}
 .rp{color:var(--mute);font-weight:400}
@@ -874,7 +963,7 @@ input:focus{border-color:var(--act)}
 </style></head><body>
 <header>
  <div class="sum" id="sum"></div>
- <input id="q" placeholder="Filter…  (title, project, note, folder)">
+ <input id="q" placeholder="Filter…  (title, tag, project, note, folder)">
  <div class="bar">
   <div class="seg" id="view"><button data-v="project">Project</button><button data-v="status">Status</button></div>
   <div class="seg" id="sort"><button data-v="urgency" title="Needs-you first">Urgency</button><button data-v="manual" title="Your drag order">Manual</button></div>
@@ -913,7 +1002,8 @@ function ago(t){const s=Math.max(0,D.now-t);if(s<60)return 'now';if(s<3600)retur
 function cmp(a,b){
  if(sort==='manual'){const oa=a.order??1e9, ob=b.order??1e9;return (oa-ob)||(a.since-b.since)}
  return (b.star-a.star)||(rank(a)-rank(b))||(a.since-b.since)}
-const match=r=>!q||[r.title,r.project,r.auto_project,r.note,r.cwd,r.prompt].join('\n').toLowerCase().includes(q);
+const match=r=>!q||[r.title,r.project,r.auto_project,r.note,r.cwd,r.prompt,...(r.tags||[])].join('\n').toLowerCase().includes(q);
+const chips=ts=>ts&&ts.length?`<div class="tags">${ts.map(t=>`<span class="tag" data-tag="${esc(t)}" title="Show only “${esc(t)}”">${esc(t)}</span>`).join('')}</div>`:'';
 
 function build(){
  const rows=D.rows.filter(match), act=rows.filter(r=>!r.postponed);
@@ -954,7 +1044,7 @@ function guidesHtml(r){
    :g==='mid'?`<span class="tg v" style="${x}"></span><span class="tg h" style="${x}"></span>`
    :g==='end'?`<span class="tg e" style="${x}"></span>`:''}).join('')}
 function closedHtml(){
- const cs=(D.closed||[]).filter(c=>!q||[c.title,c.project,c.cwd,c.prompt].join('\n').toLowerCase().includes(q));
+ const cs=(D.closed||[]).filter(c=>!q||[c.title,c.project,c.cwd,c.prompt,...(c.tags||[])].join('\n').toLowerCase().includes(q));
  if(!cs.length)return '';
  const f=!!fold[CLOSED];
  let h=`<div class="grp closedh" data-g="${CLOSED}"><span class="gn"><span class="fa">${f?'▸':'▾'}</span> Recently closed</span><span>${cs.length}</span></div>`;
@@ -963,7 +1053,7 @@ function closedHtml(){
   const tip=['Click to reopen',c.cwd,c.prompt?'› '+c.prompt:''].filter(Boolean).join('\n');
   const cl=c.color?`style="border-left-color:var(--c-${c.color})"`:'';
   h+=`<div class="crow" data-csid="${esc(c.csid)}" title="${esc(tip)}" ${cl}><span class="ri">↺</span>
-   <div class="t">${esc(c.title)}</div><div class="m">closed ${ago(c.closed_at)==='now'?'just now':ago(c.closed_at)+' ago'} · ${esc(c.project)}</div>
+   <div class="t">${esc(c.title)}</div><div class="m">closed ${ago(c.closed_at)==='now'?'just now':ago(c.closed_at)+' ago'} · ${esc(c.project)}</div>${chips(c.tags)}
    <button class="fx" data-op="forget" title="Remove from list">✕</button></div>`}
  return h}
 // Background work a session still has running (from Claude Code's own task list).
@@ -989,7 +1079,7 @@ function rowHtml(r,g){
  ${dep?`data-depth="${dep}"`:''}
  data-id="${r.id}" data-g="${esc(g)}" title="${esc(tip)}">${dep?guidesHtml(r):''}<span class="dot"></span>
  <div class="t">${dep?`<span class="fk" title="Fork of ${esc(par?par.title:'')}">⑂</span> `:''}${r.star?'<span class="star">★</span> ':''}${esc(r.title)}${r.rename_pending?' <span class="rp" title="Claude takes this name with your next prompt in this tab">↻</span>':''}</div><div class="m">${meta.join(' · ')}</div>
- ${r.note?`<div class="note">✎ ${esc(r.note)}</div>`:''}
+ ${r.note?`<div class="note">✎ ${esc(r.note)}</div>`:''}${chips(r.tags)}
  <div class="btns"><button data-op="star" class="${r.star?'on':''}" title="Star">★</button>
  <button data-op="menu" title="More…">⋯</button></div></div>`}
 
@@ -1040,7 +1130,7 @@ function rowMenu(id,x,y){
  const sw=`<div class="sw">${COLORS.map(c=>`<span data-a="color" data-v="${c}" class="${r.color===c?'cur':''}" style="background:var(--c-${c})"></span>`).join('')}
   <span data-a="color" data-v="" class="none ${r.color?'':'cur'}" title="No colour">✕</span></div>`;
  openMenu(x,y,`<div class="mh">${esc(r.title)}</div>`+
-  mi('focus','↗','Go to tab')+(r.can_fork?mi('fork','⑂','Fork session'):'')+mi('nest','↳','Nest under…')+(r.parent?mi('detach','⇤','Make regular tab'):'')+
+  mi('focus','↗','Go to tab')+(r.can_fork?mi('fork','⑂','Fork session'):'')+mi('nest','↳','Nest under…')+(r.csid?mi('tags','#','Tags…'):'')+(r.parent?mi('detach','⇤','Make regular tab'):'')+
   '<div class="sep"></div>'+mi('star','★',r.star?'Unstar':'Star')+
   '<div class="sep"></div>'+sw+'<div class="sep"></div>'+
   mi('move','➜','Move to group…')+mi('title','✎','Rename…')+mi('note','🗒',r.note?'Edit note…':'Add note…')+
@@ -1049,6 +1139,7 @@ function rowMenu(id,x,y){
   if(a==='color'){closeMenu();setKey([id],'color',v);return}
   if(a==='move'){moveMenu([id],x,y);return}
   if(a==='nest'){nestMenu(id,x,y);return}
+  if(a==='tags'){tagMenu(id,x,y);return}
   closeMenu();
   if(a==='focus')send({op:'focus',id});
   else if(a==='fork')send({op:'fork',id});
@@ -1085,6 +1176,27 @@ function nestMenu(id,x,y){
  if(!cands.length){closeMenu();return}
  openMenu(x,y,`<div class="mh">Nest under…</div>`+cands.map(c=>mi('p','⑂',c.title+(c.project?'  ·  '+c.project:''),c.id,byId(id).parent===c.id)).join(''),
   (a,v)=>{closeMenu();if(a==='p')nestUnder(id,v)})}
+// Tags: tick to add or remove; ✕ deletes a tag from the list and from every session.
+function tagMenu(id,x,y){
+ const r=byId(id);if(!r)return;const on=new Set(r.tags||[]);
+ const items=(D.tags||[]).map(t=>`<div class="mi" data-a="t" data-v="${esc(t)}"><span class="ic">${on.has(t)?'✓':''}</span>${esc(t)}<span class="td" data-a="del" data-v="${esc(t)}" title="Delete this tag everywhere">✕</span></div>`).join('');
+ openMenu(x,y,`<div class="mh">Tags</div>`+items+(items?'<div class="sep"></div>':'')+mi('new','＋','New tag…'),
+  (a,v)=>{
+   if(a==='t'){send({op:'tag',id,tag:v,on:!on.has(v)}).then(()=>tagMenu(id,x,y));return}
+   closeMenu();
+   if(a==='new')ask('New tag','For example research, report, development',"",t=>{if(t)send({op:'tag',id,tag:t,on:true})});
+   else if(a==='del')confirmBox(`Delete the tag “${v}”?`,'It is removed from every session, including closed ones.','Delete tag',()=>send({op:'untag-all',tag:v}))})}
+function confirmBox(title,text,okLabel,onOk){
+ if(dlg)dlg.remove();
+ dlg=document.createElement('div');dlg.className='dlg';
+ dlg.innerHTML=`<b>${esc(title)}</b><div class="hint" style="font-size:11px">${esc(text)}</div>
+  <div class="dbtn"><button data-c="0">Cancel</button><button data-c="1" class="danger">${esc(okLabel)}</button></div>`;
+ document.body.appendChild(dlg);
+ const done=ok=>{dlg.remove();dlg=null;if(ok)onOk();else render()};
+ dlg.querySelector('[data-c="0"]').focus();
+ dlg.onclick=e=>{const b=e.target.closest('button');if(b)done(b.dataset.c==='1')};
+ dlg.onkeydown=e=>{if(e.key==='Escape')done(false)}}
+function filterBy(t){q=t.toLowerCase();$('#q').value=t;render(true)}
 function moveMenu(ids,x,y){
  const r=byId(ids[0]);
  openMenu(x,y,`<div class="mh">Move to group</div>`+groupNames(r&&r.auto_project).map(n=>mi('g','',n,n,r&&r.project===n)).join('')+
@@ -1154,6 +1266,8 @@ $('#q').onkeydown=e=>{if(e.key==='Escape'){e.target.value='';q='';render(true)}
 let dragEnded=0;
 $('#list').addEventListener('click',e=>{
  if(Date.now()-dragEnded<300)return;
+ const chip=e.target.closest('.tag');
+ if(chip){filterBy(chip.dataset.tag);return}
  const cr=e.target.closest('.crow');
  if(cr){const csid=cr.dataset.csid;
   if(e.target.closest('.fx'))send({op:'forget',csid});
@@ -1173,7 +1287,7 @@ $('#list').addEventListener('pointerdown',e=>{
   if(view==='project'&&g!==POST&&g!==CLOSED)drag={kind:'group',g,x:e.clientX,y:e.clientY,on:false,moved:false,target:null};
   return}
  const row=e.target.closest('.row');
- if(!row||e.target.closest('button'))return;
+ if(!row||e.target.closest('button,.tag'))return;
  drag={kind:'row',row,id:row.dataset.id,from:row.dataset.g,x:e.clientX,y:e.clientY,on:false,moved:false,target:null}});
 addEventListener('pointermove',e=>{
  if(!drag)return;

@@ -31,6 +31,7 @@ If you run Claude Code in many tabs at once (some working, some waiting for an a
 - **Two sorts:** *Urgency* puts "needs you" first; *Manual* keeps your drag order.
 - **Two views:** by *Project* (your groups) or by *Status*.
 - **Marks:** star a session, give it a colour (the real iTerm2 tab gets the same colour), attach a note.
+- **Tags:** label sessions with your own tags, such as *research*, *report* or *development* (right-click → *Tags…*). A session can have several; they belong to the Claude session, so they stay on it in Recently closed, come back when you reopen it, and are passed on to its forks. Click a tag to show only sessions with it.
 - **Titles stay in sync with Claude.** Rows show the session's own title, so a `/rename` inside Claude shows up in the panel within a second. Renaming a row in the panel renames the Claude session too (saved like `/rename`); Claude takes the new name with your next prompt in that tab, marked ↻ until then.
 - **Postponed:** drag sessions you'll come back to into a folded section at the bottom. It opens by itself when you switch to one of its tabs.
 - **Fork session:** right-click → *Fork session* opens `claude -r <id> --fork-session` in a new tab right next to the original, in the same folder. No more `/status` and copy-pasting IDs. Forks are drawn as a tree under their original; drag a card onto another card (or right-click → *Nest under…*) to nest it there, and *Make regular tab* to undo.
@@ -67,14 +68,15 @@ To update later: `git pull && ./install.sh`.
 |---|---|
 | Click a row | jump to that tab |
 | Hover a row | see its folder, window/tab and last prompt; ★ and ⋯ buttons appear |
-| Right-click a row (or ⋯) | fork, nest under another session, star, colour, move to group, rename, add a note, close |
+| Right-click a row (or ⋯) | fork, nest under another session, tags, star, colour, move to group, rename, add a note, close |
+| Click a tag | show only sessions with that tag (Esc in the filter box clears it) |
 | Drag a row | move it into another group, into Postponed, or to the top (no group) |
 | Drag a row onto the middle of another card | nest it under that card, like a fork (the card is outlined) |
 | Drag a row between forks | make it a fork of the same parent; drop it in the indent to the left to make it a regular card |
 | Drag a group header | reorder groups |
 | Right-click a group header | move up/down, sort A–Z, rename, ungroup all, postpone all, delete |
 | Right-click empty space | create a new group |
-| Type in the filter box | filter everything; Enter jumps to the first match, Esc clears |
+| Type in the filter box | filter everything, tags included; Enter jumps to the first match, Esc clears |
 
 ## How it works
 
