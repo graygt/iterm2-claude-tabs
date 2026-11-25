@@ -899,10 +899,12 @@ input:focus{border-color:var(--act)}
 .waiting .m .st{color:var(--wait)} .done.unread .m .st{color:var(--done)} .error .m .st{color:var(--err)}
 .working .m .st{color:var(--work)}
 .note{font-size:11px;opacity:.85;margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.tags{display:flex;flex-wrap:wrap;gap:4px;margin-top:4px}
-.crow .tags{margin:3px 0 1px}
-.tag{font-size:10.5px;line-height:15px;padding:0 7px;border-radius:8px;border:1px solid var(--line);color:var(--mute);
- background:var(--bg);cursor:pointer;white-space:nowrap;max-width:100%;overflow:hidden;text-overflow:ellipsis}
+.ml{display:flex;align-items:center;gap:6px;min-width:0}
+.ml .m{flex:1 1 auto;min-width:0}
+.tags{display:flex;flex:0 1 auto;gap:3px;max-width:55%;min-width:0;overflow:hidden}
+.tag{flex:none;max-width:9em;font-size:10px;line-height:14px;padding:0 6px;border-radius:7px;border:1px solid var(--line);
+ color:var(--mute);background:var(--bg);cursor:pointer;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.tag.more{cursor:default}
 .tag:hover{color:var(--fg);border-color:var(--mute)}
 .tag.on{color:var(--fg);border-color:var(--act)}
 .mi .td{margin-left:auto;padding:0 4px;opacity:0;border-radius:3px}
@@ -1008,7 +1010,21 @@ function cmp(a,b){
 const tagQ=()=>q.startsWith('#')&&q.length>1?q.slice(1):null;
 const hasTag=ts=>(ts||[]).some(t=>t.toLowerCase()===tagQ());
 const match=r=>!q||(tagQ()?hasTag(r.tags):[r.title,r.project,r.auto_project,r.note,r.cwd,r.prompt,...(r.tags||[])].join('\n').toLowerCase().includes(q));
-const chips=ts=>ts&&ts.length?`<div class="tags">${ts.map(t=>`<span class="tag${tagQ()===t.toLowerCase()?' on':''}" data-tag="${esc(t)}" title="${tagQ()===t.toLowerCase()?'Show all sessions':`Show only sessions tagged “${esc(t)}”`}">${esc(t)}</span>`).join('')}</div>`:'';
+// Tags sit at the right end of the status line. All chips are rendered; fitChips() then
+// keeps as many whole chips as fit and folds the rest into "+N" (hover lists them).
+// A tag being filtered on comes first, so it stays visible.
+function chips(ts){
+ if(!ts||!ts.length)return '';
+ const a=tagQ(),list=[...ts].sort((x,y)=>(y.toLowerCase()===a)-(x.toLowerCase()===a));
+ return `<div class="tags">${list.map(t=>{const on=a===t.toLowerCase();
+  return `<span class="tag${on?' on':''}" data-tag="${esc(t)}" title="${on?'Show all sessions':`Show only sessions tagged “${esc(t)}”`}">${esc(t)}</span>`}).join('')}</div>`}
+function fitChips(){
+ document.querySelectorAll('#list .tags').forEach(box=>{
+  const cs=[...box.querySelectorAll('.tag[data-tag]')];let more=null,hidden=[];
+  while(box.scrollWidth>box.clientWidth+1&&cs.length-hidden.length>0){  // in the worst case only "+N" is left
+   const c=cs[cs.length-1-hidden.length];c.style.display='none';hidden.unshift(c.dataset.tag);
+   if(!more){more=document.createElement('span');more.className='tag more';box.appendChild(more)}
+   more.textContent='+'+hidden.length;more.title=hidden.join(', ')}})}
 
 function build(){
  const rows=D.rows.filter(match), act=rows.filter(r=>!r.postponed);
@@ -1058,7 +1074,7 @@ function closedHtml(){
   const tip=['Click to reopen',c.cwd,c.prompt?'› '+c.prompt:''].filter(Boolean).join('\n');
   const cl=c.color?`style="border-left-color:var(--c-${c.color})"`:'';
   h+=`<div class="crow" data-csid="${esc(c.csid)}" title="${esc(tip)}" ${cl}><span class="ri">↺</span>
-   <div class="t">${esc(c.title)}</div><div class="m">closed ${ago(c.closed_at)==='now'?'just now':ago(c.closed_at)+' ago'} · ${esc(c.project)}</div>${chips(c.tags)}
+   <div class="t">${esc(c.title)}</div><div class="m">closed ${ago(c.closed_at)==='now'?'just now':ago(c.closed_at)+' ago'} · ${esc(c.project)}</div>
    <button class="fx" data-op="forget" title="Remove from list">✕</button></div>`}
  return h}
 // Background work a session still has running (from Claude Code's own task list).
@@ -1083,8 +1099,8 @@ function rowHtml(r,g){
  return `<div class="row ${r.state} ${r.unread?'unread':''} ${r.active?'active':''} ${r.postponed?'post':''} ${dep?'child':''}" ${cl}
  ${dep?`data-depth="${dep}"`:''}
  data-id="${r.id}" data-g="${esc(g)}" title="${esc(tip)}">${dep?guidesHtml(r):''}<span class="dot"></span>
- <div class="t">${dep?`<span class="fk" title="Fork of ${esc(par?par.title:'')}">⑂</span> `:''}${r.star?'<span class="star">★</span> ':''}${esc(r.title)}${r.rename_pending?' <span class="rp" title="Claude takes this name with your next prompt in this tab">↻</span>':''}</div><div class="m">${meta.join(' · ')}</div>
- ${r.note?`<div class="note">✎ ${esc(r.note)}</div>`:''}${chips(r.tags)}
+ <div class="t">${dep?`<span class="fk" title="Fork of ${esc(par?par.title:'')}">⑂</span> `:''}${r.star?'<span class="star">★</span> ':''}${esc(r.title)}${r.rename_pending?' <span class="rp" title="Claude takes this name with your next prompt in this tab">↻</span>':''}</div><div class="ml"><div class="m">${meta.join(' · ')}</div>${chips(r.tags)}</div>
+ ${r.note?`<div class="note">✎ ${esc(r.note)}</div>`:''}
  <div class="btns"><button data-op="star" class="${r.star?'on':''}" title="Star">★</button>
  <button data-op="menu" title="More…">⋯</button></div></div>`}
 
@@ -1109,7 +1125,7 @@ function render(force){
  if(!D.rows.length)h='<div class="empty">No Claude sessions yet.<br>Start <code>claude</code> in any tab.</div>';
  else if(!gs.length)h='<div class="empty">Nothing matches the filter.</div>';
  h+=closedHtml();
- $('#list').innerHTML=h;
+ $('#list').innerHTML=h;fitChips();
  // Keep the focused tab's row in view when you switch tabs.
  const a=D.rows.find(r=>r.active),aid=a?a.id:null;
  if(aid&&aid!==lastActive){const el=document.querySelector(`.row[data-id="${aid}"]`);if(el)el.scrollIntoView({block:'nearest'})}
@@ -1273,7 +1289,7 @@ let dragEnded=0;
 $('#list').addEventListener('click',e=>{
  if(Date.now()-dragEnded<300)return;
  const chip=e.target.closest('.tag');
- if(chip){filterBy(chip.dataset.tag);return}
+ if(chip){if(chip.dataset.tag)filterBy(chip.dataset.tag);return}
  const cr=e.target.closest('.crow');
  if(cr){const csid=cr.dataset.csid;
   if(e.target.closest('.fx'))send({op:'forget',csid});
