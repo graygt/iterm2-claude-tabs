@@ -69,7 +69,7 @@ To update later: `git pull && ./install.sh`.
 | Click a row | jump to that tab |
 | Hover a row | see its folder, window/tab and last prompt; ★ and ⋯ buttons appear |
 | Right-click a row (or ⋯) | fork, nest under another session, tags, star, colour, move to group, rename, add a note, close |
-| Click a tag | show only sessions with that tag (Esc in the filter box clears it) |
+| Click a tag | show only sessions with exactly that tag (it fills in `#tag`); click it again to show all |
 | Drag a row | move it into another group, into Postponed, or to the top (no group) |
 | Drag a row onto the middle of another card | nest it under that card, like a fork (the card is outlined) |
 | Drag a row between forks | make it a fork of the same parent; drop it in the indent to the left to make it a regular card |

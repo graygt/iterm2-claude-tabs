@@ -441,7 +441,8 @@ def sync_tags(marks, rows, keep_csids):
     st, seen = marks["session_tags"], marks["tags_seen"]
     for r in rows:
         m = marks["sessions"].get(r["id"]) or {}
-        if "inherit_tags" in m and r["csid"]:
+        # (a fork's first events may still carry its parent's id: wait for its own)
+        if "inherit_tags" in m and r["csid"] and r["csid"] != m.get("parent_csid"):
             if r["csid"] not in st and m["inherit_tags"]:
                 st[r["csid"]] = list(m["inherit_tags"])
                 r["tags"] = st[r["csid"]]
@@ -903,6 +904,7 @@ input:focus{border-color:var(--act)}
 .tag{font-size:10.5px;line-height:15px;padding:0 7px;border-radius:8px;border:1px solid var(--line);color:var(--mute);
  background:var(--bg);cursor:pointer;white-space:nowrap;max-width:100%;overflow:hidden;text-overflow:ellipsis}
 .tag:hover{color:var(--fg);border-color:var(--mute)}
+.tag.on{color:var(--fg);border-color:var(--act)}
 .mi .td{margin-left:auto;padding:0 4px;opacity:0;border-radius:3px}
 .mi:hover .td{opacity:.75}
 .mi .td:hover{opacity:1;background:rgba(0,0,0,.2)}
@@ -963,7 +965,7 @@ input:focus{border-color:var(--act)}
 </style></head><body>
 <header>
  <div class="sum" id="sum"></div>
- <input id="q" placeholder="Filter…  (title, tag, project, note, folder)">
+ <input id="q" placeholder="Filter…  (title, project, note, folder; #tag)">
  <div class="bar">
   <div class="seg" id="view"><button data-v="project">Project</button><button data-v="status">Status</button></div>
   <div class="seg" id="sort"><button data-v="urgency" title="Needs-you first">Urgency</button><button data-v="manual" title="Your drag order">Manual</button></div>
@@ -1002,8 +1004,11 @@ function ago(t){const s=Math.max(0,D.now-t);if(s<60)return 'now';if(s<3600)retur
 function cmp(a,b){
  if(sort==='manual'){const oa=a.order??1e9, ob=b.order??1e9;return (oa-ob)||(a.since-b.since)}
  return (b.star-a.star)||(rank(a)-rank(b))||(a.since-b.since)}
-const match=r=>!q||[r.title,r.project,r.auto_project,r.note,r.cwd,r.prompt,...(r.tags||[])].join('\n').toLowerCase().includes(q);
-const chips=ts=>ts&&ts.length?`<div class="tags">${ts.map(t=>`<span class="tag" data-tag="${esc(t)}" title="Show only “${esc(t)}”">${esc(t)}</span>`).join('')}</div>`:'';
+// "#tag" in the filter (what clicking a chip sets) matches that tag exactly; anything else is a text search
+const tagQ=()=>q.startsWith('#')&&q.length>1?q.slice(1):null;
+const hasTag=ts=>(ts||[]).some(t=>t.toLowerCase()===tagQ());
+const match=r=>!q||(tagQ()?hasTag(r.tags):[r.title,r.project,r.auto_project,r.note,r.cwd,r.prompt,...(r.tags||[])].join('\n').toLowerCase().includes(q));
+const chips=ts=>ts&&ts.length?`<div class="tags">${ts.map(t=>`<span class="tag${tagQ()===t.toLowerCase()?' on':''}" data-tag="${esc(t)}" title="${tagQ()===t.toLowerCase()?'Show all sessions':`Show only sessions tagged “${esc(t)}”`}">${esc(t)}</span>`).join('')}</div>`:'';
 
 function build(){
  const rows=D.rows.filter(match), act=rows.filter(r=>!r.postponed);
@@ -1044,7 +1049,7 @@ function guidesHtml(r){
    :g==='mid'?`<span class="tg v" style="${x}"></span><span class="tg h" style="${x}"></span>`
    :g==='end'?`<span class="tg e" style="${x}"></span>`:''}).join('')}
 function closedHtml(){
- const cs=(D.closed||[]).filter(c=>!q||[c.title,c.project,c.cwd,c.prompt,...(c.tags||[])].join('\n').toLowerCase().includes(q));
+ const cs=(D.closed||[]).filter(c=>!q||(tagQ()?hasTag(c.tags):[c.title,c.project,c.cwd,c.prompt,...(c.tags||[])].join('\n').toLowerCase().includes(q)));
  if(!cs.length)return '';
  const f=!!fold[CLOSED];
  let h=`<div class="grp closedh" data-g="${CLOSED}"><span class="gn"><span class="fa">${f?'▸':'▾'}</span> Recently closed</span><span>${cs.length}</span></div>`;
@@ -1196,7 +1201,8 @@ function confirmBox(title,text,okLabel,onOk){
  dlg.querySelector('[data-c="0"]').focus();
  dlg.onclick=e=>{const b=e.target.closest('button');if(b)done(b.dataset.c==='1')};
  dlg.onkeydown=e=>{if(e.key==='Escape')done(false)}}
-function filterBy(t){q=t.toLowerCase();$('#q').value=t;render(true)}
+function filterBy(t){  // a second click on the same tag clears the filter
+ const v=tagQ()===t.toLowerCase()?'':'#'+t;$('#q').value=v;q=v.toLowerCase();render(true)}
 function moveMenu(ids,x,y){
  const r=byId(ids[0]);
  openMenu(x,y,`<div class="mh">Move to group</div>`+groupNames(r&&r.auto_project).map(n=>mi('g','',n,n,r&&r.project===n)).join('')+
