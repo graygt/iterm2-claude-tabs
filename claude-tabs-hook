@@ -9,6 +9,9 @@ Records per-iTerm2-session Claude state in ~/.config/claude-tabs/state/<session-
   transcript: the session's transcript, where the panel reads Claude's own title
 A rename from the panel waits in ~/.config/claude-tabs/rename/<session-uuid> and is
 handed to Claude Code as the session title (what /rename does) on the next prompt.
+Background sessions (Claude Code's daemon, CLAUDE_CODE_SESSION_KIND=bg) have no iTerm2
+session of their own; they are kept in ~/.config/claude-tabs/bg/<claude-session-id>.json
+with the session they were forked from, so the panel can show the one a tab now displays.
 Must stay fast and never fail the hook: every error is swallowed.
 """
 import json
@@ -21,6 +24,7 @@ STATE_DIR = os.path.join(BASE, "state")
 CLOSED_DIR = os.path.join(BASE, "closed")
 MARKS_PATH = os.path.join(BASE, "marks.json")
 RENAME_DIR = os.path.join(BASE, "rename")
+BG_DIR = os.path.join(BASE, "bg")
 # Optional: if <claude config>/session-names/<session_id> exists (e.g. written by a
 # custom status line), its text is used as the session's title in the panel.
 NAMES_DIR = os.path.join(
@@ -156,6 +160,62 @@ def transcript_title(path):
     return custom or ai
 
 
+def fork_parent(path):
+    """The session this one was forked from, per its transcript's derived-from record."""
+    try:
+        with open(path, "rb") as f:
+            for _ in range(200):
+                line = f.readline()
+                if not line:
+                    break
+                if b'"derived-from"' not in line:
+                    continue
+                rec = json.loads(line)
+                for s in rec.get("sessions") or []:
+                    if s.get("via") == "fork" and s.get("id"):
+                        return s["id"]
+    except (OSError, ValueError):
+        pass
+    return None
+
+
+def claude_pid():
+    """The Claude Code process running this hook (skipping a wrapping shell)."""
+    import subprocess
+    pid = os.getppid()
+    try:
+        comm = subprocess.run(["ps", "-o", "comm=", "-p", str(pid)], capture_output=True,
+                              text=True, timeout=2).stdout.strip()
+        if os.path.basename(comm).lstrip("-") in ("sh", "bash", "zsh", "dash"):
+            pid = int(subprocess.run(["ps", "-o", "ppid=", "-p", str(pid)], capture_output=True,
+                                     text=True, timeout=2).stdout.strip())
+    except Exception:
+        pass
+    return pid
+
+
+def take_bg_rename(csid):
+    """A panel rename meant for this background session (filed under the tab showing it)."""
+    try:
+        names = os.listdir(RENAME_DIR)
+    except OSError:
+        return None
+    for fn in names:
+        path = os.path.join(RENAME_DIR, fn)
+        try:
+            with open(path) as f:
+                pending = json.load(f)
+        except (OSError, ValueError):
+            continue
+        if pending.get("csid") == csid:
+            try:
+                os.remove(path)
+            except OSError:
+                pass
+            return " ".join(str(pending.get("title") or "").split())[:120] or None
+    return None
+
+
 def take_pending_rename(term_sid, csid):
     """A panel rename for this tab, if it was meant for this Claude session."""
     path = os.path.join(RENAME_DIR, os.path.basename(term_sid))
@@ -172,7 +232,7 @@ def take_pending_rename(term_sid, csid):
 
 
 def save(path, cur):
-    os.makedirs(STATE_DIR, exist_ok=True)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
     tmp = path + ".%d.tmp" % os.getpid()
     with open(tmp, "w") as f:
         json.dump(cur, f)
@@ -181,15 +241,25 @@ def save(path, cur):
 
 def main():
     term_sid = os.environ.get("ITERM_SESSION_ID", "")
-    if ":" not in term_sid:
+    # A background session inherits TERM_SESSION_ID from whichever tab started the
+    # daemon, so that says nothing about where it is shown; only ITERM_SESSION_ID does.
+    bg = ":" not in term_sid and os.environ.get("CLAUDE_CODE_SESSION_KIND") == "bg"
+    if ":" not in term_sid and not bg:
         return
-    term_sid = term_sid.split(":", 1)[1]
+    term_sid = term_sid.split(":", 1)[1] if not bg else ""
     try:
         ev = json.load(sys.stdin)
     except Exception:
         return
     name = ev.get("hook_event_name", "")
-    path = os.path.join(STATE_DIR, term_sid + ".json")
+    if bg:
+        csid = os.path.basename(ev.get("session_id") or "")
+        if not csid:
+            return
+        term_sid = "bg-" + csid[:8]  # for the debug log only
+        path = os.path.join(BG_DIR, csid + ".json")
+    else:
+        path = os.path.join(STATE_DIR, term_sid + ".json")
 
     try:
         with open(path) as f:
@@ -200,13 +270,14 @@ def main():
     log_event(term_sid, ev, cur.get("state"))
 
     if name == "SessionEnd":
-        remember_closed(term_sid, cur, ev.get("reason") or "exited")
+        if not bg:
+            remember_closed(term_sid, cur, ev.get("reason") or "exited")
         try:
             os.remove(path)
         except OSError:
             pass
         return
-    if name == "SessionStart" and ev.get("session_id"):
+    if name == "SessionStart" and ev.get("session_id") and not bg:
         # Resumed again: it is no longer "recently closed".
         try:
             os.remove(os.path.join(CLOSED_DIR, ev["session_id"] + ".json"))
@@ -231,6 +302,7 @@ def main():
         if name == "UserPromptSubmit":
             prompt = " ".join((ev.get("prompt") or "").split())
             cur["prompt"] = prompt[:200]
+            cur["prompt_at"] = time.time()  # the tab's own session is in use again
         elif ev.get("tool_name"):
             detail = ev["tool_name"]
     elif name == "PermissionRequest":
@@ -272,7 +344,14 @@ def main():
         except OSError:
             pass
 
-    new_title = take_pending_rename(term_sid, csid) if name == "UserPromptSubmit" else None
+    if bg and "pid" not in cur:
+        cur["pid"] = claude_pid()
+        cur["started"] = now
+        cur["parent"] = fork_parent(cur.get("transcript") or "")
+
+    new_title = None
+    if name == "UserPromptSubmit":
+        new_title = take_bg_rename(csid) if bg else take_pending_rename(term_sid, csid)
     save(path, cur)
     if new_title:
         sys.stdout.write(json.dumps({"hookSpecificOutput": {

@@ -30,6 +30,7 @@ STATE_DIR = os.path.join(BASE, "state")
 MARKS_PATH = os.path.join(BASE, "marks.json")
 CLOSED_DIR = os.path.join(BASE, "closed")
 RENAME_DIR = os.path.join(BASE, "rename")  # panel renames waiting for the session's next prompt
+BG_DIR = os.path.join(BASE, "bg")  # Claude Code background sessions, by Claude session id
 CLOSED_KEEP_SECONDS = 7 * 24 * 3600  # "Recently closed" lists everything from the last week
 CLOSED_KEEP_MAX = 500      # safety bound on the number of records on disk
 VANISH_GRACE_SECONDS = 5   # a tab must be missing this long before it counts as closed
@@ -88,6 +89,58 @@ def claude_title(st):
     return c["custom"] or c["ai"]
 
 
+def bg_sessions():
+    """Live background sessions recorded by the hook; records of dead ones are removed."""
+    out = []
+    try:
+        names = os.listdir(BG_DIR)
+    except OSError:
+        return out
+    for fn in names:
+        path = os.path.join(BG_DIR, fn)
+        rec = load_json(path, None)
+        if not isinstance(rec, dict) or not fn.endswith(".json"):
+            continue
+        try:
+            os.kill(int(rec.get("pid") or 0), 0)
+        except PermissionError:
+            pass
+        except (OSError, ValueError, OverflowError):
+            if rec.get("pid") or time.time() - float(rec.get("updated") or 0) > 3600:
+                try:
+                    os.remove(path)
+                except OSError:
+                    pass
+            continue
+        out.append(rec)
+    return out
+
+
+def shown_state(st, bgs=None):
+    """What the tab shows: the background fork its session was handed off to, if any.
+
+    /background (and the agents view) forks the conversation into a daemon session and
+    the tab then displays that one; its own session stops getting events. The newest
+    live fork started after the tab's last prompt wins; otherwise the tab's own state.
+    """
+    csid = (st or {}).get("claude_sid")
+    if not csid:
+        return st
+    best = None
+    for rec in bg_sessions() if bgs is None else bgs:
+        if rec.get("parent") != csid or not rec.get("claude_sid"):
+            continue
+        if float(rec.get("started") or 0) <= float(st.get("prompt_at") or 0):
+            continue
+        if not best or float(rec.get("started") or 0) > float(best.get("started") or 0):
+            best = rec
+    return best or st
+
+
+def tab_state(sid):
+    return load_json(os.path.join(STATE_DIR, os.path.basename(sid) + ".json"), {}) or {}
+
+
 def pending_rename(sid, csid=None):
     """Title waiting to be handed to Claude; only if it is for the session now in the tab."""
     try:
@@ -103,7 +156,7 @@ def pending_rename(sid, csid=None):
 def set_pending_rename(sid, title):
     """Queue a rename; the hook hands it to Claude Code on the session's next prompt."""
     path = os.path.join(RENAME_DIR, os.path.basename(sid))
-    csid = (load_json(os.path.join(STATE_DIR, sid + ".json"), {}) or {}).get("claude_sid")
+    csid = shown_state(tab_state(sid)).get("claude_sid")
     if not title or not csid:
         try:
             os.remove(path)
@@ -227,6 +280,7 @@ async def snapshot():
 
     live = set()
     rows = []
+    bgs = bg_sessions()
     for wi, window in enumerate(APP.terminal_windows):
         for ti, tab in enumerate(window.tabs):
             for session in tab.sessions:
@@ -236,8 +290,9 @@ async def snapshot():
                 if not st:
                     continue
                 m = sessions.get(sid, {})
+                own, st = st, shown_state(st, bgs)  # identity stays with `own`
                 pending = pending_rename(sid, st.get("claude_sid"))
-                title = pending or claude_title(st) or st.get("title")
+                title = pending or claude_title(st) or st.get("title") or own.get("title")
                 if not title:
                     try:
                         title = clean_title(await session.async_get_variable("name"))
@@ -245,7 +300,7 @@ async def snapshot():
                         title = "Claude"
                 state = st.get("state", "idle")
                 since = st.get("since") or st.get("updated") or now
-                auto = project_of(st.get("cwd"))
+                auto = project_of(own.get("cwd"))
                 rows.append({
                     "id": sid,
                     "title": title,
@@ -255,18 +310,18 @@ async def snapshot():
                     "since": since,
                     "detail": st.get("detail") or "",
                     "prompt": st.get("prompt") or "",
-                    "cwd": (st.get("cwd") or "").replace(HOME, "~", 1),
+                    "cwd": (own.get("cwd") or "").replace(HOME, "~", 1),
                     "project": m.get("project") or "",
                     "auto_project": auto,
                     "star": bool(m.get("star")),
                     "postponed": bool(m.get("postponed")),
                     "color": m.get("color") or "",
                     "note": m.get("note") or "",
-                    "tags": marks["session_tags"].get(st.get("claude_sid") or "", []),
+                    "tags": marks["session_tags"].get(own.get("claude_sid") or "", []),
                     "order": m.get("order"),
                     "where": "w%d · tab %d" % (wi + 1, ti + 1),
-                    "can_fork": bool(st.get("claude_sid")),
-                    "csid": st.get("claude_sid") or "",
+                    "can_fork": bool(own.get("claude_sid")),
+                    "csid": own.get("claude_sid") or "",
                     "parent": m.get("parent") or "",
                     "tasks": [{"type": t.get("type") or "task", "desc": t.get("desc") or ""}
                               for t in (st.get("tasks") or [])][:20],
@@ -552,7 +607,7 @@ async def reopen_session(csid):
 
 def write_name_file(sid, title):
     """Claude Code itself is renamed by the hook on the session's next prompt."""
-    csid = (load_json(os.path.join(STATE_DIR, sid + ".json"), {}) or {}).get("claude_sid")
+    csid = shown_state(tab_state(sid)).get("claude_sid")
     path = os.path.join(NAMES_DIR, os.path.basename(csid or ""))
     if csid and os.path.isfile(path):
         try:
@@ -576,8 +631,8 @@ def set_project(m, group):
 
 async def fork_session(sid):
     """Open `claude -r <id> --fork-session` in a new tab right after the source tab."""
-    st = load_json(os.path.join(STATE_DIR, sid + ".json"), {}) or {}
-    csid = st.get("claude_sid")
+    st = tab_state(sid)
+    csid = shown_state(st).get("claude_sid")
     src = APP.get_session_by_id(sid)
     if not csid or not src:
         return {"ok": False, "error": "Claude session id not known yet"}
@@ -602,9 +657,10 @@ async def fork_session(sid):
     # The fork starts in the same group, right below the original.
     marks = load_marks()
     m = marks["sessions"].get(sid, {})
-    nm = {"parent": sid, "parent_csid": csid}  # shown nested under the original until detached
-    if marks.get("session_tags", {}).get(csid):
-        nm["inherit_tags"] = list(marks["session_tags"][csid])  # applied once the fork has its own id
+    own = st.get("claude_sid") or csid  # the tab's identity, even if it shows a background fork
+    nm = {"parent": sid, "parent_csid": own}  # shown nested under the original until detached
+    if marks.get("session_tags", {}).get(own):
+        nm["inherit_tags"] = list(marks["session_tags"][own])  # applied once the fork has its own id
     if m.get("project"):
         nm["project"] = m["project"]
     if m.get("order") is not None:
