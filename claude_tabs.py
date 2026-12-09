@@ -89,6 +89,69 @@ def claude_title(st):
     return c["custom"] or c["ai"]
 
 
+_LINEAGE = {}  # transcript path -> [(session id, via)] from its first derived-from record
+
+
+def session_lineage(path):
+    """Sessions this one came from (fork, branch, resume, compact), oldest first."""
+    if not path:
+        return []
+    if path in _LINEAGE:
+        return _LINEAGE[path]
+    try:
+        with open(path, "rb") as f:
+            for _ in range(2000):
+                line = f.readline()
+                if not line:
+                    break
+                if b'"derived-from"' in line:
+                    rec = json.loads(line)
+                    out = [(x.get("id"), x.get("via")) for x in rec.get("sessions") or [] if x.get("id")]
+                    _LINEAGE[path] = out
+                    return out
+    except (OSError, ValueError):
+        pass
+    return []  # not cached: a new transcript may not have its record yet
+
+
+def note_branches(marks, rows, own_states, live_csids):
+    """/branch: a tab carries on in a new session and the original stops running.
+    The card stays the branch's (with the original's tags); the original is listed
+    under Recently closed, to reopen with the branch nested under it. Returns True if
+    marks changed."""
+    seen = marks["tab_csid"]
+    changed = False
+    for r in rows:
+        sid, csid = r["id"], r["csid"]
+        prev = seen.get(sid)
+        if not csid or prev == csid:
+            continue
+        seen[sid] = csid
+        changed = True
+        own = own_states.get(sid) or {}
+        if not prev or (prev, "branch") not in session_lineage(transcript_path(own)):
+            continue
+        tags = marks["session_tags"]
+        if tags.get(prev) and not tags.get(csid):
+            tags[csid] = list(tags[prev])
+            r["tags"] = tags[csid]
+        if prev in live_csids:
+            continue  # the original is open somewhere else
+        title = claude_title({"claude_sid": prev})
+        rec = {"claude_sid": prev, "cwd": own.get("cwd"), "title": title or r["title"],
+               "prompt": "", "closed_at": time.time(), "reason": "branched",
+               "marks": {}, "branch": {"tab": sid, "csid": csid}}
+        os.makedirs(CLOSED_DIR, exist_ok=True)
+        out = os.path.join(CLOSED_DIR, os.path.basename(prev) + ".json")
+        with open(out + ".tmp", "w") as f:
+            json.dump(rec, f)
+        os.replace(out + ".tmp", out)
+    for sid in [k for k in seen if k not in {r["id"] for r in rows}]:
+        seen.pop(sid)
+        changed = True
+    return changed
+
+
 def bg_sessions():
     """Live background sessions recorded by the hook; records of dead ones are removed."""
     out = []
@@ -212,6 +275,7 @@ def load_marks():
     d.setdefault("tags", [])          # tag list shown in the Tags menu (kept when unused)
     d.setdefault("session_tags", {})  # Claude session id -> [tag]: follows the session, not the tab
     d.setdefault("tags_seen", {})     # Claude session id -> when it was last open or listed as closed
+    d.setdefault("tab_csid", {})      # iTerm2 session id -> Claude session id last seen there (/branch)
     return d
 
 
@@ -281,6 +345,7 @@ async def snapshot():
 
     live = set()
     rows = []
+    own_states = {}
     bgs = bg_sessions()
     for wi, window in enumerate(APP.terminal_windows):
         for ti, tab in enumerate(window.tabs):
@@ -292,6 +357,7 @@ async def snapshot():
                     continue
                 m = sessions.get(sid, {})
                 own, st = st, shown_state(st, bgs)  # identity stays with `own`
+                own_states[sid] = own
                 pending = pending_rename(sid, st.get("claude_sid"))
                 title = pending or claude_title(st) or st.get("title") or own.get("title")
                 if not title:
@@ -371,6 +437,8 @@ async def snapshot():
         st = load_json(os.path.join(STATE_DIR, fn), {}) or {}
         if st.get("claude_sid"):
             live_csids.add(st["claude_sid"])
+    if note_branches(marks, rows, own_states, live_csids):
+        save_marks(marks)
     closed = closed_list(live_csids, now)
     if sync_tags(marks, rows, live_csids | {c["csid"] for c in closed}):
         save_marks(marks)
@@ -556,6 +624,7 @@ def closed_list(live_csids, now):
         "prompt": r.get("prompt") or "",
         "closed_at": r.get("closed_at", now),
         "color": (r.get("marks") or {}).get("color") or "",
+        "reason": r.get("reason") or "",
     } for r in items]
 
 
@@ -567,9 +636,18 @@ async def reopen_session(csid):
     m = dict(rec.get("marks") or {})
     m.pop("title", None)  # the resumed session keeps Claude's own title
     m.pop("parent", None)
+    # The original of a /branch goes back in front of its branch, which nests under it.
+    branch = rec.get("branch") or {}
+    btab = branch.get("tab") if branch.get("tab") and APP.get_session_by_id(branch["tab"]) else None
+    if btab and tab_state(btab).get("claude_sid") != branch.get("csid"):
+        btab = None
     # A fork whose parent is still open goes back under it, in a tab right after it.
-    parent = live_session_for(m.get("parent_csid"))
+    parent = None if btab else live_session_for(m.get("parent_csid"))
     window, idx = APP.current_terminal_window, None
+    if btab:
+        bwin, bt = APP.get_tab_and_window_for_session(APP.get_session_by_id(btab))
+        if bwin and bt in bwin.tabs:
+            window, idx = bwin, bwin.tabs.index(bt)
     if parent:
         pwin, ptab = APP.get_tab_and_window_for_session(APP.get_session_by_id(parent))
         if pwin and ptab in pwin.tabs:
@@ -582,6 +660,16 @@ async def reopen_session(csid):
     cwd = rec.get("cwd") or HOME
     await new.async_send_text("cd %s && claude -r %s\n" % (shlex.quote(cwd), shlex.quote(rec["claude_sid"])))
     marks = load_marks()
+    if btab:
+        bm = marks["sessions"].setdefault(btab, {})
+        for key in ("project", "postponed", "parent", "parent_csid"):  # its place in the list
+            if bm.get(key):
+                m[key] = bm[key]
+        if bm.get("order") is not None:
+            m["order"] = bm["order"] - 0.5
+        bm["parent"], bm["parent_csid"] = new.session_id, rec["claude_sid"]
+        bm.pop("inherit_tags", None)
+        save_marks(marks)
     if parent:
         pm = marks["sessions"].get(parent, {})
         m["parent"] = parent
@@ -1131,7 +1219,7 @@ function closedHtml(){
   const tip=['Click to reopen',c.cwd,c.prompt?'› '+c.prompt:''].filter(Boolean).join('\n');
   const cl=c.color?`style="border-left-color:var(--c-${c.color})"`:'';
   h+=`<div class="crow" data-csid="${esc(c.csid)}" title="${esc(tip)}" ${cl}><span class="ri">↺</span>
-   <div class="t">${esc(c.title)}</div><div class="m">closed ${ago(c.closed_at)==='now'?'just now':ago(c.closed_at)+' ago'} · ${esc(c.project)}</div>
+   <div class="t">${esc(c.title)}</div><div class="m">${c.reason==='branched'?'branched':'closed'} ${ago(c.closed_at)==='now'?'just now':ago(c.closed_at)+' ago'} · ${esc(c.project)}</div>
    <button class="fx" data-op="forget" title="Remove from list">✕</button></div>`}
  return h}
 // Background work a session still has running (from Claude Code's own task list).
