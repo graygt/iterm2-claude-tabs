@@ -128,7 +128,8 @@ def shown_state(st, bgs=None):
         return st
     best = None
     for rec in bg_sessions() if bgs is None else bgs:
-        if rec.get("parent") != csid or not rec.get("claude_sid"):
+        if not rec.get("claude_sid") or (
+                rec.get("parent") != csid and csid not in (rec.get("lineage") or [])):
             continue
         if float(rec.get("started") or 0) <= float(st.get("prompt_at") or 0):
             continue
