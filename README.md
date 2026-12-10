@@ -6,7 +6,7 @@ If you run Claude Code in many tabs at once (some working, some waiting for an a
 
 <table>
 <tr>
-<td width="50%"><img src="docs/panel.png" alt="The panel listing sessions grouped by project, with live status, a fork nested under its original, notes, colour tags, a Postponed section and Recently closed sessions"></td>
+<td width="50%"><img src="docs/panel.png" alt="The panel listing sessions grouped by project, with live status, a fork nested under its original, notes, colour tags, a Postponed group and Recently closed sessions"></td>
 <td width="50%"><img src="docs/panel-menu.png" alt="Right-click menu of a session: go to tab, fork session, star, colour tags, move to group, rename, note, close"></td>
 </tr>
 <tr>
@@ -33,7 +33,6 @@ If you run Claude Code in many tabs at once (some working, some waiting for an a
 - **Marks:** star a session, give it a colour (the real iTerm2 tab gets the same colour), attach a note.
 - **Tags:** label sessions with your own tags, such as *research*, *report* or *development* (right-click → *Tags…*). A session can have several, shown at the right of its status line. They belong to the Claude session, so they come back when you reopen it and are passed on to its forks, and a tag search also finds sessions in Recently closed. Click a tag to show only sessions with it.
 - **Titles stay in sync with Claude.** Rows show the session's own title, so a `/rename` inside Claude shows up in the panel within a second. Renaming a row in the panel renames the Claude session too (saved like `/rename`); Claude takes the new name with your next prompt in that tab, marked ↻ until then. A tab whose conversation you sent to the background (Claude Code's background sessions) shows that background session's title and status, until you type in the tab's original session again.
-- **Postponed:** drag sessions you'll come back to into a folded section at the bottom. It opens by itself when you switch to one of its tabs.
 - **Fork session:** right-click → *Fork session* opens `claude -r <id> --fork-session` in a new tab right next to the original, in the same folder. No more `/status` and copy-pasting IDs. Forks are drawn as a tree under their original; drag a card onto another card (or right-click → *Nest under…*) to nest it there, and *Make regular tab* to undo.
 - **`/branch` inside Claude** works the same way: the card stays with the branch (tags included), and the original conversation, which no longer runs anywhere, appears under Recently closed as *branched*. Click it to reopen it in a tab just before the branch, with the branch nested under it.
 - **Recently closed:** every session you closed in the last 7 days; click one to resume it in a new tab with its group, colour and note. A reopened fork goes back under its parent if the parent is still open.
@@ -71,11 +70,11 @@ To update later: `git pull && ./install.sh`.
 | Hover a row | see its folder, window/tab and last prompt; ★ and ⋯ buttons appear |
 | Right-click a row (or ⋯) | fork, nest under another session, tags, star, colour, move to group, rename, add a note, close |
 | Click a tag | show only sessions with exactly that tag (it fills in `#tag`); click it again to show all |
-| Drag a row | move it into another group, into Postponed, or to the top (no group) |
+| Drag a row | move it into another group, or to the top (no group) |
 | Drag a row onto the middle of another card | nest it under that card, like a fork (the card is outlined) |
 | Drag a row between forks | make it a fork of the same parent; drop it in the indent to the left to make it a regular card |
 | Drag a group header | reorder groups |
-| Right-click a group header | move up/down, sort A–Z, rename, ungroup all, postpone all, delete |
+| Right-click a group header | move up/down, sort A–Z, rename, ungroup all, delete |
 | Right-click empty space | create a new group |
 | Type in the filter box | filter everything, tags included; Enter jumps to the first match, Esc clears |
 

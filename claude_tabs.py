@@ -4,7 +4,7 @@
 Lists every Claude Code session across iTerm2 windows with its live state (needs
 you / done / working / idle). Sessions can be grouped, dragged and reordered,
 starred, colour-tagged (the iTerm2 tab gets the same colour), renamed, annotated,
-postponed, forked and reopened after they were closed; a click focuses the tab.
+forked and reopened after they were closed; a click focuses the tab.
 
 State comes from claude-tabs-hook (a Claude Code hook) through
 ~/.config/claude-tabs/state/; marks and view settings live in
@@ -233,6 +233,28 @@ def set_pending_rename(sid, title):
     write_name_file(sid, title)
 
 
+def migrate_postponed():
+    """Postponed used to be a flag with its own section; it is an ordinary group now."""
+    marks = load_marks()
+    moved = [m for m in marks["sessions"].values() if m.pop("postponed", None)]
+    fold = (marks.get("ui") or {}).get("fold") or {}
+    was_folded = fold.pop("::postponed", None)
+    if not moved and was_folded is None:
+        return
+    if moved:
+        name = next((g for g in marks["groups"] if g.lower() == "postponed"), "Postponed")
+        for m in marks["sessions"].values():  # one group, however it was spelled
+            if (m.get("project") or "").lower() == "postponed":
+                m["project"] = name
+        for m in moved:
+            m["project"] = name
+        if name not in marks["groups"]:
+            marks["groups"].append(name)  # it used to sit at the bottom
+        if was_folded:
+            fold[name] = True
+    save_marks(marks)
+
+
 def migrate_panel_titles():
     """Earlier versions kept panel-only titles; turn them into renames of the session."""
     marks = load_marks()
@@ -381,7 +403,6 @@ async def snapshot():
                     "project": m.get("project") or "",
                     "auto_project": auto,
                     "star": bool(m.get("star")),
-                    "postponed": bool(m.get("postponed")),
                     "color": m.get("color") or "",
                     "note": m.get("note") or "",
                     "tags": marks["session_tags"].get(own.get("claude_sid") or "", []),
@@ -501,7 +522,7 @@ def is_descendant(sessions, sid, ancestor):
 
 
 def keep_families(sessions, moved):
-    """After cards in `moved` changed group or Postponed state (as one batch):
+    """After cards in `moved` changed group (as one batch):
     their forks move with them, and a fork that now sits apart from its parent
     becomes a regular card (forks only nest inside their parent's group)."""
     moved = [sid for sid in moved if sid in sessions]
@@ -509,16 +530,14 @@ def keep_families(sessions, moved):
         m = sessions[sid]
         for other, om in sessions.items():
             if other not in moved and is_descendant(sessions, other, sid):
-                for key in ("project", "postponed"):
-                    if m.get(key):
-                        om[key] = m[key]
-                    else:
-                        om.pop(key, None)
+                if m.get("project"):
+                    om["project"] = m["project"]
+                else:
+                    om.pop("project", None)
     for sid in moved:
         m = sessions[sid]
         pm = sessions.get(m.get("parent") or "")
-        if m.get("parent") and (pm is None or pm.get("project") != m.get("project")
-                                or bool(pm.get("postponed")) != bool(m.get("postponed"))):
+        if m.get("parent") and (pm is None or pm.get("project") != m.get("project")):
             m.pop("parent", None)
             m.pop("parent_csid", None)
 
@@ -662,7 +681,7 @@ async def reopen_session(csid):
     marks = load_marks()
     if btab:
         bm = marks["sessions"].setdefault(btab, {})
-        for key in ("project", "postponed", "parent", "parent_csid"):  # its place in the list
+        for key in ("project", "parent", "parent_csid"):  # its place in the list
             if bm.get(key):
                 m[key] = bm[key]
         if bm.get("order") is not None:
@@ -677,7 +696,6 @@ async def reopen_session(csid):
             m["project"] = pm["project"]
         else:
             m.pop("project", None)
-        m.pop("postponed", None)
         if pm.get("order") is not None:
             m["order"] = pm["order"] + 0.5
     if m:
@@ -829,7 +847,7 @@ async def act(req):
         for sid in req.get("ids", []):
             m = sessions.setdefault(sid, {})
             touched.add(sid)
-            if key in ("star", "postponed"):
+            if key == "star":
                 if val:
                     m[key] = True
                 else:
@@ -858,7 +876,7 @@ async def act(req):
                 m.pop("parent_csid", None)
             else:
                 return {"ok": False, "error": "bad key"}
-        if key in ("project", "postponed"):
+        if key == "project":
             keep_families(sessions, list(req.get("ids", [])))
     elif op == "place":
         sid = req.get("id", "")
@@ -867,13 +885,9 @@ async def act(req):
                        or is_descendant(sessions, parent, sid)):
             return {"ok": False, "error": "can't nest a session under itself or its own fork"}
         m = sessions.setdefault(sid, {})
-        if req.get("post"):
-            m["postponed"] = True
-        else:
-            m.pop("postponed", None)
-            set_project(m, req.get("group"))
+        set_project(m, req.get("group"))
         if parent:
-            # Nested under a card: it follows that card's group and Postponed state,
+            # Nested under a card: it follows that card's group,
             # and keeps the link by Claude session id like a real fork.
             pm = sessions.get(parent, {})
             m["parent"] = parent
@@ -883,10 +897,6 @@ async def act(req):
             else:
                 m.pop("parent_csid", None)
             set_project(m, pm.get("project"))
-            if pm.get("postponed"):
-                m["postponed"] = True
-            else:
-                m.pop("postponed", None)
         else:
             m.pop("parent", None)  # dropped at top level: a regular card
             m.pop("parent_csid", None)
@@ -978,6 +988,7 @@ async def main(connection):
     os.makedirs(STATE_DIR, exist_ok=True)
     APP = await iterm2.async_get_app(connection)
     migrate_panel_titles()
+    migrate_postponed()
     try:
         FOCUS["session"] = APP.current_terminal_window.current_tab.current_session.session_id
     except AttributeError:
@@ -1021,7 +1032,7 @@ input:focus{border-color:var(--act)}
 .grp .fa{display:inline-block;width:10px}
 .grp.drop,.zone.drop{background:var(--hover);color:var(--fg)}
 .zone{margin:4px 6px;padding:10px;border:1px dashed var(--mute);border-radius:6px;color:var(--mute);text-align:center;font-size:11px}
-.pv .grp:not([data-g^="s:"]):not([data-g="::postponed"]){cursor:grab}
+.pv .grp:not([data-g^="s:"]){cursor:grab}
 .grp.dragging,.row.gdragging{opacity:.3}
 .grp.ghost{position:fixed;z-index:10;pointer-events:none;margin:0;background:var(--menu);color:var(--fg);
  box-shadow:0 6px 20px rgba(0,0,0,.25);padding:6px 8px;border-radius:6px}
@@ -1029,7 +1040,6 @@ input:focus{border-color:var(--act)}
  border:1px solid transparent;border-left:3px solid transparent;touch-action:none}
 .row:hover{background:var(--hover)}
 .row.active{border-color:var(--act)}
-.row.post{opacity:.55}
 .row.dragging{opacity:.3}
 .row.ghost{position:fixed;z-index:10;pointer-events:none;margin:0;opacity:.95;box-shadow:0 6px 20px rgba(0,0,0,.25)}
 .dot{position:absolute;left:7px;top:11px;width:8px;height:8px;border-radius:50%;background:var(--idle)}
@@ -1126,9 +1136,9 @@ const COLORS=['red','orange','yellow','green','blue','purple'];
 const RANK={waiting:0,unread:1,error:2,working:3,idle:4};
 const LABEL={waiting:'needs you',unread:'done',error:'error',working:'working',idle:'idle'};
 const SGROUP={waiting:'Needs you',unread:'Finished — not seen',error:'Errors',working:'Working',idle:'Idle'};
-const POST='::postponed', TOP='::top', CLOSED='::closed';
+const TOP='::top', CLOSED='::closed';
 let D={rows:[],now:0,groups:[]}, view='project', sort='urgency', q='', fold={}, layout={}, gorder=[], menu=null, dlg=null, drag=null;
-const userGroups=()=>gorder.filter(n=>n!==POST&&n!==TOP);
+const userGroups=()=>gorder.filter(n=>n!==TOP);
 // View settings are shared by the panels of all iTerm2 windows (stored server-side);
 // localStorage only gives the first paint something before the first poll.
 let uiChanged=0;
@@ -1140,7 +1150,7 @@ function applyUi(ui){
  if(Date.now()-uiChanged<2000)return;          // our own change may not be saved yet
  view=ui.view||'project';sort=ui.sort||'urgency';fold=ui.fold||{}}
 const load=(k,d)=>{try{const v=localStorage.getItem(k);return v==null?d:JSON.parse(v)}catch(e){return d}};
-view=load('view','project');sort=load('sort','urgency');fold=load('fold',{[POST]:true});
+view=load('view','project');sort=load('sort','urgency');fold=load('fold',{});
 const busy=()=>menu||dlg||(drag&&drag.on);
 const key=r=>r.unread&&r.state==='done'?'unread':r.unread&&r.state==='error'?'error':(r.state==='waiting'||r.state==='working')?r.state:'idle';
 const rank=r=>RANK[key(r)];
@@ -1172,7 +1182,7 @@ function fitChips(){
    more.textContent='+'+hidden.length;more.title=hidden.join(', ')}})}
 
 function build(){
- const rows=D.rows.filter(match), act=rows.filter(r=>!r.postponed);
+ const rows=D.rows.filter(match), act=rows;
  let gs=[];
  if(view==='project'){
   const m=new Map();act.filter(r=>r.project).forEach(r=>{if(!m.has(r.project))m.set(r.project,[]);m.get(r.project).push(r)});
@@ -1186,8 +1196,6 @@ function build(){
  }else{
   for(const k of Object.keys(RANK)){const rs=act.filter(r=>key(r)===k);if(rs.length)gs.push({g:'s:'+k,name:SGROUP[k],rows:nest(rs.sort(cmp))})}
  }
- const post=nest(rows.filter(r=>r.postponed).sort(cmp));
- if(post.length||drag)gs.push({g:POST,name:'Postponed',rows:post,post:true});
  return gs}
 
 // Forks sit right under the session they came from (same group only), indented.
@@ -1241,7 +1249,7 @@ function rowHtml(r,g){
  const tip=[r.cwd,r.where,r.prompt?'› '+r.prompt:''].filter(Boolean).join('\n');
  const cl=r.color?`style="border-left-color:var(--c-${r.color})"`:'';
  const par=r.parent&&byId(r.parent), dep=Math.min(r.depth||0,3);
- return `<div class="row ${r.state} ${r.unread?'unread':''} ${r.active?'active':''} ${r.postponed?'post':''} ${dep?'child':''}" ${cl}
+ return `<div class="row ${r.state} ${r.unread?'unread':''} ${r.active?'active':''} ${dep?'child':''}" ${cl}
  ${dep?`data-depth="${dep}"`:''}
  data-id="${r.id}" data-g="${esc(g)}" title="${esc(tip)}">${dep?guidesHtml(r):''}<span class="dot"></span>
  <div class="t">${dep?`<span class="fk" title="Fork of ${esc(par?par.title:'')}">⑂</span> `:''}${r.star?'<span class="star">★</span> ':''}${esc(r.title)}${r.rename_pending?' <span class="rp" title="Claude takes this name with your next prompt in this tab">↻</span>':''}</div><div class="ml"><div class="m">${meta.join(' · ')}</div>${chips(r.tags)}</div>
@@ -1251,7 +1259,7 @@ function rowHtml(r,g){
 
 function render(force){
  if(busy()&&!force)return;
- const c={};D.rows.filter(r=>!r.postponed).forEach(r=>{const k=key(r);c[k]=(c[k]||0)+1});
+ const c={};D.rows.forEach(r=>{const k=key(r);c[k]=(c[k]||0)+1});
  const parts=[['waiting','need you'],['unread','done'],['working','working']].filter(([k])=>c[k]).map(([k,l])=>`<span><b>${c[k]}</b> ${l}</span>`);
  parts.push(`<span><b>${D.rows.length}</b> sessions</span>`);
  $('#sum').innerHTML=parts.join('');
@@ -1265,7 +1273,7 @@ function render(force){
   // A folded group opens while the focused tab is inside it, and folds back when you leave.
   const f=!!fold[g.g]&&!g.rows.some(r=>r.active);
   h+=`<div class="grp" data-g="${esc(g.g)}"><span class="gn"><span class="fa">${f?'▸':'▾'}</span> ${esc(g.name)}</span><span>${g.rows.length}</span></div>`;
-  if(!f)h+=g.rows.length||g.post?g.rows.map(r=>rowHtml(r,g.g)).join(''):`<div class="zone" data-g="${esc(g.g)}">Drop sessions here</div>`;
+  if(!f)h+=g.rows.length?g.rows.map(r=>rowHtml(r,g.g)).join(''):`<div class="zone" data-g="${esc(g.g)}">Drop sessions here</div>`;
  }
  if(!D.rows.length)h='<div class="empty">No Claude sessions yet.<br>Start <code>claude</code> in any tab.</div>';
  else if(!gs.length)h='<div class="empty">Nothing matches the filter.</div>';
@@ -1330,13 +1338,13 @@ function groupNames(extra){const s=new Set([...D.groups,...D.rows.map(r=>r.proje
 // Is a (at any depth) a fork of anc?
 function isDesc(a,anc){const seen=new Set();let r=byId(a);
  while(r&&r.parent&&!seen.has(r.id)){if(r.parent===anc)return true;seen.add(r.id);r=byId(r.parent)}return false}
-const groupKey=r=>r.postponed?POST:(r.project||TOP);
+const groupKey=r=>r.project||TOP;
 // Place id under parent (or at top level when parent is ''), right after the parent's family.
 function nestUnder(id,parent){
  const p=byId(parent),g=groupKey(p),ids=(layout[g]||[]).filter(x=>x!==id);
  let i=ids.indexOf(parent)+1;while(i<ids.length&&isDesc(ids[i],parent))i++;
  ids.splice(i,0,id);
- send(g===POST?{op:'place',id,post:true,parent,ids}:{op:'place',id,post:false,group:g===TOP?'':g,parent,ids})}
+ send({op:'place',id,group:g===TOP?'':g,parent,ids})}
 function nestMenu(id,x,y){
  const cands=D.rows.filter(c=>c.id!==id&&!isDesc(c.id,id)).sort((a,b)=>a.title.localeCompare(b.title));
  if(!cands.length){closeMenu();return}
@@ -1374,16 +1382,15 @@ function moveMenu(ids,x,y){
   else if(a==='new')ask('New group','Name of the group',"",v=>{if(v)setKey(ids,'project',v)})})}
 
 function groupMenu(g,x,y){
- if(g===POST||g===CLOSED||g.startsWith('s:')){fold[g]=!fold[g];store('fold',fold);render(true);return}
+ if(g===CLOSED||g.startsWith('s:')){fold[g]=!fold[g];store('fold',fold);render(true);return}
  const ids=(layout[g]||[]);
  openMenu(x,y,`<div class="mh">${esc(g)}</div>`+mi('up','↑','Move group up')+mi('down','↓','Move group down')+
   mi('az','⇅','Sort all groups A–Z')+'<div class="sep"></div>'+
-  mi('rename','✎','Rename group…')+mi('ungroup','⤒','Ungroup all (to top)')+mi('postall','⏸','Postpone all')+mi('fold',fold[g]?'▾':'▸',fold[g]?'Expand':'Collapse')+
+  mi('rename','✎','Rename group…')+mi('ungroup','⤒','Ungroup all (to top)')+mi('fold',fold[g]?'▾':'▸',fold[g]?'Expand':'Collapse')+
   '<div class="sep"></div>'+mi('del','🗑','Delete group'+(ids.length?' (sessions go to top)':'')),
  (a)=>{closeMenu();
   if(a==='fold'){fold[g]=!fold[g];store('fold',fold);render(true)}
   else if(a==='az'){setSort('manual');send({op:'groups',names:userGroups().sort((p,q)=>p.localeCompare(q))})}
-  else if(a==='postall')setKey(ids,'postponed',true);
   else if(a==='ungroup')setKey(ids,'project','');
   else if(a==='del'){const names=D.groups.filter(n=>n!==g);(ids.length?setKey(ids,'project',''):Promise.resolve()).then(()=>send({op:'groups',names}))}
   else if(a==='rename')ask('Rename group','Every session in it moves to the new name',g,v=>{if(v&&v!==g){
@@ -1451,7 +1458,7 @@ $('#list').addEventListener('pointerdown',e=>{
  if(e.button!==0||menu||dlg)return;
  const grp=e.target.closest('.grp');
  if(grp){const g=grp.dataset.g;
-  if(view==='project'&&g!==POST&&g!==CLOSED)drag={kind:'group',g,x:e.clientX,y:e.clientY,on:false,moved:false,target:null};
+  if(view==='project'&&g!==CLOSED)drag={kind:'group',g,x:e.clientX,y:e.clientY,on:false,moved:false,target:null};
   return}
  const row=e.target.closest('.row');
  if(!row||e.target.closest('button,.tag'))return;
@@ -1460,7 +1467,7 @@ addEventListener('pointermove',e=>{
  if(!drag)return;
  if(!drag.on){if(Math.hypot(e.clientX-drag.x,e.clientY-drag.y)<5)return;drag.moved=true;
   if(drag.kind==='group')startGroupDrag();
-  else if(view!=='project'&&drag.from!==POST)return;else startDrag(e)}
+  else if(view!=='project')return;else startDrag(e)}
  if(drag.kind==='group')moveGroupDrag(e);else moveDrag(e)});
 addEventListener('pointerup',e=>{
  if(!drag)return;const d=drag;
@@ -1517,7 +1524,7 @@ function moveDrag(e){
   t=[...document.querySelectorAll('#list .row:not(.dragging)')].find(x=>{const b=x.getBoundingClientRect();return e.clientY>=b.top-2&&e.clientY<=b.bottom+2});
  if(!t){return}
  const g=t.dataset.g;
- if(view!=='project'&&g!==POST){ins.style.display='none';drag.target=null;return}
+ if(view!=='project'){ins.style.display='none';drag.target=null;return}
  if(!t.classList.contains('row')){t.classList.add('drop');ins.style.display='none';drag.target={g,index:0};return}
  const rc=t.getBoundingClientRect(),tr=byId(t.dataset.id),y=e.clientY,band=rc.height*0.3;
  const ids=(layout[g]||[]).filter(x=>x!==drag.id);
@@ -1539,10 +1546,9 @@ function finishDrag(){
  drag.ghost.remove();const t=drag.target;if(!t){render(true);return}
  const ids=(layout[t.g]||[]).filter(x=>x!==drag.id);ids.splice(t.index,0,drag.id);
  if(t.g===drag.from&&!t.into&&sort!=='manual')setSort('manual');
- if(t.g===POST&&fold[POST]){fold[POST]=false;store('fold',fold)}
  const id=drag.id;drag=null;
  const parent=t.parent||'';
- send(t.g===POST?{op:'place',id,post:true,parent,ids}:{op:'place',id,post:false,group:t.g===TOP?'':t.g,parent,ids})}
+ send({op:'place',id,group:t.g===TOP?'':t.g,parent,ids})}
 
 render(true);poll();setInterval(poll,1000);
 </script></body></html>"""

@@ -32,7 +32,7 @@ def row(i, title, project, state, ago, **kw):
         "id": "demo-%d" % i, "title": title, "title_set": False, "state": state,
         "unread": state in ("done", "error"), "since": NOW - ago, "detail": "",
         "prompt": "", "cwd": "~/code/" + repo, "project": project, "auto_project": repo,
-        "star": False, "postponed": False, "color": "", "note": "", "order": i,
+        "star": False, "color": "", "note": "", "order": i,
         "where": "w1 · tab %d" % (i + 1), "can_fork": True, "parent": "", "active": False,
         "csid": "demo-csid-%d" % i, "tags": [],
     }
@@ -57,9 +57,9 @@ ROWS = [
     row(6, "Migrate payments to Stripe v2", "api", "idle", 1 * HOUR, color="purple"),
     row(7, "Terraform: move staging to eu-west-1", "infra", "waiting", 30,
         detail="allow Bash?", color="orange"),
-    row(8, "Upgrade to React 20", "web-app", "idle", 2 * DAY, postponed=True,
+    row(8, "Upgrade to React 20", "Postponed", "idle", 2 * DAY, repo="web-app",
         note="after the release"),
-    row(9, "Try Bun for build scripts", "", "idle", 5 * DAY, postponed=True, repo="tools"),
+    row(9, "Try Bun for build scripts", "Postponed", "idle", 5 * DAY, repo="tools"),
 ]
 CLOSED = [
     {"csid": "c1", "title": "Release notes for v3.2", "project": "web-app",
@@ -67,7 +67,7 @@ CLOSED = [
     {"csid": "c2", "title": "Benchmark the JSON parser", "project": "api",
      "cwd": "~/code/api", "prompt": "", "closed_at": NOW - 3 * HOUR, "color": ""},
 ]
-STATE = {"now": NOW, "rows": ROWS, "groups": ["web-app", "api", "infra"],
+STATE = {"now": NOW, "rows": ROWS, "groups": ["web-app", "api", "infra", "Postponed"],
          "tags": ["development", "research", "report", "review"],
          "ui": {"view": "project", "sort": "manual", "fold": {}}, "closed": CLOSED}
 
